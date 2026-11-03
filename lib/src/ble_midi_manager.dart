@@ -49,7 +49,11 @@ class BleMidiManager {
   String _state = "unknown";
   String get state => _state;
 
-  bool _started = false;
+  Future<void>? _starting;
+
+  /// Whether the universal_ble handlers are installed. Until then nothing may
+  /// call into universal_ble, see [_start].
+  bool _stackReady = false;
 
   /// Whether the app currently wants a scan. A connect stops the scanner while
   /// a scan is still wanted, so an idle scanner is not the same as "no scan".
@@ -62,9 +66,23 @@ class BleMidiManager {
   Timer? _reconcileTimer;
   DateTime? _lastReconcile;
 
-  Future<void> start() async {
-    if (_started) return;
-    _started = true;
+  /// Concurrent calls share one start. Without an adapter the start is not
+  /// latched, so a later call picks up an adapter that appeared meanwhile.
+  Future<void> start() => _starting ??= _start();
+
+  Future<void> _start() async {
+    if (Platform.isLinux) {
+      var bluez = _bluezBattery ??= BluezBatteryWatcher(
+        _handleSystemBatteryLevel,
+      );
+      // universal_ble leaves an unhandled error behind when its BlueZ setup
+      // fails.
+      if (!await bluez.start()) {
+        _starting = null;
+        _handleAvailability(AvailabilityState.unsupported);
+        return;
+      }
+    }
 
     UniversalBle.timeout = const Duration(seconds: 10);
     // MIDI writes are fired without awaiting them, the queue keeps them in order.
@@ -100,7 +118,8 @@ class BleMidiManager {
     UniversalBle.onValueChange = (value) {
       var device = _devices[value.deviceId];
       if (device == null) return;
-      if (value.characteristicId.toLowerCase() == BATTERY_LEVEL_CHARACTERISTIC_ID) {
+      if (value.characteristicId.toLowerCase() ==
+          BATTERY_LEVEL_CHARACTERISTIC_ID) {
         if (device.handleBatteryData(value.value)) onBatteryLevel(device);
         return;
       }
@@ -111,9 +130,7 @@ class BleMidiManager {
       _devices[deviceId]?.pairingState = isPaired;
     };
 
-    if (Platform.isLinux) {
-      _bluezBattery = BluezBatteryWatcher(_handleSystemBatteryLevel)..start();
-    }
+    _stackReady = true;
 
     // Publish the current state up front. universal_ble reports it through
     // onAvailabilityChange as well, but only after an async round trip, so
@@ -176,6 +193,7 @@ class BleMidiManager {
     // no scan is wanted by the time it comes back.
     _scanRequested = true;
     await _seedSystemDevices();
+    if (!_scanRequested) return;
     _startReconcileTimer();
     await UniversalBle.startScan(
       scanFilter: ScanFilter(withServices: [MIDI_SERVICE_ID]),
@@ -209,7 +227,11 @@ class BleMidiManager {
   void stopScanning() {
     _scanRequested = false;
     _stopReconcileTimer();
-    UniversalBle.stopScan();
+    if (_stackReady) {
+      UniversalBle.stopScan().catchError((e) {
+        print('failed to stop scan: $e');
+      });
+    }
 
     // Prune discovered-but-not-connected devices so a later devices call no
     // longer lists BLE peripherals that went out of range while scanning (BLE
@@ -224,6 +246,7 @@ class BleMidiManager {
   Future<void> _resumeAfterPowerOn() async {
     if (!_scanRequested) return;
     await _seedSystemDevices();
+    if (!_scanRequested) return;
     _startReconcileTimer();
     await _resumeScanIfNeeded();
   }
@@ -244,6 +267,14 @@ class BleMidiManager {
   /// subscribed to, and throws a [PlatformException] otherwise.
   Future<void> connect(BLEMidiDevice device) async {
     var deviceId = device.deviceId;
+    await start();
+    if (!_stackReady) {
+      throw PlatformException(
+        code: 'MESSAGEERROR',
+        message: 'bluetoothNotAvailable',
+        details: _state,
+      );
+    }
     // Operate on the stored device: the caller may hold a wrapper from an
     // earlier enumeration while the stored one owns the session state.
     var stored = _devices[deviceId];
@@ -339,6 +370,8 @@ class BleMidiManager {
   }
 
   Future<void> disconnect(BLEMidiDevice device) async {
+    // Nothing can be connected before the stack is up.
+    if (!_stackReady) return;
     var stored = _devices[device.deviceId] ?? device;
     await stored.unsubscribe();
     try {
