@@ -10,6 +10,9 @@
 //    ports more than once (which could crash on reconnect).
 //  * [getDevices] now closes the per-card control handle it opens, so repeated
 //    enumeration no longer leaks file descriptors.
+//  * Input is split into messages by [MidiStreamParser], which supports running
+//    status and interleaved real time bytes. Upstream a data byte without a
+//    status byte stalled the parser and swallowed all later input.
 
 // ignore_for_file: non_constant_identifier_names, constant_identifier_names
 
@@ -21,6 +24,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 import 'midi_message.dart';
+import '../midi_stream_parser.dart';
 
 import 'alsa_generated_bindings.dart' as a;
 
@@ -38,44 +42,6 @@ const SND_RAWMIDI_ERROR_EBADFD = -77; // File descriptor in bad state
 
 String stringFromNative(Pointer<Char> pointer) {
   return pointer.cast<Utf8>().toDartString();
-}
-
-int lengthOfMessageType(int type) {
-  int midiType = type & 0xF0;
-
-  switch (type) {
-    case 0xF6:
-    case 0xF8:
-    case 0xFA:
-    case 0xFB:
-    case 0xFC:
-    case 0xFF:
-    case 0xFE:
-      return 1;
-    case 0xF1:
-    case 0xF3:
-      return 2;
-    default:
-      break;
-  }
-
-  switch (midiType) {
-    case 0xC0:
-    case 0xD0:
-      return 2;
-    case 0xF2:
-    case 0x80:
-    case 0x90:
-    case 0xA0:
-    case 0xB0:
-    case 0xE0:
-      return 3;
-    case 0xF0:
-      return -1;
-    default:
-      break;
-  }
-  return 0;
 }
 
 /// Arguments passed to the receive isolate
@@ -107,10 +73,8 @@ Future<void> _rxIsolate(_RxIsolateArgs args) async {
   });
 
   int status = 0;
-  int msgLength = 0;
   Pointer<Uint8> buffer = calloc<Uint8>();
-  List<int> rxBuffer = [];
-  bool isSysex = false;
+  final parser = MidiStreamParser(sendPort.send);
 
   while (!shouldStop) {
     if ((status = alsa.snd_rawmidi_read(inPort, buffer.cast(), 1)) < 0) {
@@ -131,23 +95,7 @@ Future<void> _rxIsolate(_RxIsolateArgs args) async {
         break;
       }
     } else {
-      if (rxBuffer.isEmpty) {
-        msgLength = lengthOfMessageType(buffer.value);
-        if (msgLength == -1) {
-          isSysex = true;
-        }
-      }
-
-      rxBuffer.add(buffer.value);
-
-      if (rxBuffer.length == msgLength) {
-        sendPort.send(Uint8List.fromList(rxBuffer));
-        rxBuffer.clear();
-      } else if (isSysex && buffer.value == 0xF7) {
-        sendPort.send(Uint8List.fromList(rxBuffer));
-        rxBuffer.clear();
-        isSysex = false;
-      }
+      parser.add(buffer.value);
     }
   }
 

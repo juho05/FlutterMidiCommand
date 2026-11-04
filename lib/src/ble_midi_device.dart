@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:universal_ble/universal_ble.dart';
 
 import 'midi_command_platform_interface.dart';
+import 'midi_stream_parser.dart';
 
 enum DeviceState { None, Interrogating, Available, Irrelevant }
 
@@ -376,7 +377,7 @@ class BLEMidiDevice extends MidiDevice {
             break;
 
           case BLE_HANDLER_STATE.STATUS:
-            bleMidiPacketLength = _lengthOfMessageType(midiByte);
+            bleMidiPacketLength = midiMessageLength(midiByte);
             bleMidiBuffer.clear();
             bleMidiBuffer.add(midiByte);
 
@@ -393,7 +394,7 @@ class BLEMidiDevice extends MidiDevice {
             // stray data byte would build a bogus message on a zero status byte,
             // so drop it instead.
             if ((statusByte & 0x80) == 0x80) {
-              bleMidiPacketLength = _lengthOfMessageType(statusByte);
+              bleMidiPacketLength = midiMessageLength(statusByte);
               bleMidiBuffer.clear();
               bleMidiBuffer.add(statusByte);
               bleMidiBuffer.add(midiByte);
@@ -435,42 +436,5 @@ class BLEMidiDevice extends MidiDevice {
         }
       }
     }
-  }
-
-  int _lengthOfMessageType(int type) {
-    var midiType = type & 0xF0;
-
-    switch (type) {
-      case 0xF6:
-      case 0xF8:
-      case 0xFA:
-      case 0xFB:
-      case 0xFC:
-      case 0xFF:
-      case 0xFE:
-        return 1;
-      case 0xF1:
-      case 0xF3:
-        return 2;
-      case 0xF2:
-        return 3;
-      default:
-        break;
-    }
-
-    switch (midiType) {
-      case 0xC0:
-      case 0xD0:
-        return 2;
-      case 0x80:
-      case 0x90:
-      case 0xA0:
-      case 0xB0:
-      case 0xE0:
-        return 3;
-      default:
-        break;
-    }
-    return 0;
   }
 }
