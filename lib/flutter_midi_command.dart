@@ -80,13 +80,21 @@ class MidiCommand {
   BluetoothState get bluetoothState => _bluetoothState;
 
   /// Starts the bluetooth central
+  ///
+  /// Calling it again retries initialization, e.g. after the bluetooth
+  /// permission was granted in the system settings.
   Future<void> startBluetoothCentral() async {
-    if (_bluetoothCentralIsStarted) {
-      return;
-    }
+    final firstStart = !_bluetoothCentralIsStarted;
     _bluetoothCentralIsStarted = true;
-    await _platform.startBluetoothCentral();
-    await _listenToBluetoothState();
+    try {
+      await _platform.startBluetoothCentral();
+    } catch (_) {
+      if (firstStart) _bluetoothCentralIsStarted = false;
+      rethrow;
+    }
+    if (firstStart) {
+      await _listenToBluetoothState();
+    }
   }
 
   /// Wait for the blueetooth state to be initialized
