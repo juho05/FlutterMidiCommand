@@ -76,21 +76,13 @@ class BLEMidiDevice extends MidiDevice {
         service.uuid.toLowerCase() == BATTERY_SERVICE_ID &&
         service.characteristics.any((characteristic) => characteristic.uuid.toLowerCase() == BATTERY_LEVEL_CHARACTERISTIC_ID));
 
-    // Subscribe to the MIDI characteristic up front, before (and regardless
-    // of) pairing. BLE-MIDI does not mandate bonding and many peripherals
-    // (the "Just Works" case, common on Linux/BlueZ) deliver notifications
-    // without ever pairing, so gating data reception on a successful pairing
-    // would leave such devices connected but silent. On peripherals that do
-    // require encryption this triggers on-demand authentication or fails
-    // harmlessly (the error is caught in _startNotify); the pairing below, and
-    // the re-subscribe from the pairing-state callback, cover the bonded case.
-    // Subscribing twice is a no-op.
+    // Pair only when the peripheral asks for it. Not every BLE-MIDI peripheral
+    // requires encryption, and bonding one that does not only leaves keys
+    // behind that can go stale on one side. BlueZ raises the link security and
+    // retries when a peripheral refuses for lack of encryption, which pairs.
+    // Windows does not, so a refused subscription starts the pairing there,
+    // see _startNotify.
     await _startNotify();
-
-    // Deliberately not awaited: the characteristic is already subscribed, so
-    // the device is usable now. Pairing may block on an agent interaction that
-    // never comes, which must not hold up the connect result.
-    _pairIfNeeded();
     return true;
   }
 
@@ -156,13 +148,26 @@ class BLEMidiDevice extends MidiDevice {
     bleSysExHasFinished = true;
   }
 
-  _pairIfNeeded() async {
+  static const _securityRefusals = {
+    UniversalBleErrorCode.insufficientAuthentication,
+    UniversalBleErrorCode.insufficientEncryption,
+    UniversalBleErrorCode.insufficientKeySize,
+  };
+
+  // Not awaited by the caller: pairing may block on an agent interaction that
+  // never comes, which must not hold up the connect result.
+  _pairAfterRefusal() async {
     try {
       var isPaired = await UniversalBle.isPaired(deviceId) ?? false;
-      if (!isPaired) await UniversalBle.pair(deviceId);
+      if (isPaired) return;
+      await UniversalBle.pair(deviceId);
     } catch (e) {
       print('pair failed: $e');
+      return;
     }
+    // The refused subscription is not retried by the stack. The pairing state
+    // callback may subscribe too, subscribing twice is a no-op.
+    if (_midiCharacteristic != null) await _startNotify();
   }
 
   send(Uint8List bytes) async {
@@ -271,6 +276,9 @@ class BLEMidiDevice extends MidiDevice {
       await UniversalBle.subscribeNotifications(deviceId, _midiService!.uuid, _midiCharacteristic!.uuid);
     } catch (e) {
       print('subscribeNotifications failed: $e');
+      if (e is UniversalBleException && _securityRefusals.contains(e.code)) {
+        unawaited(_pairAfterRefusal());
+      }
     }
   }
 
