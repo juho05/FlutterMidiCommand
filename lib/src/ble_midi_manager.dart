@@ -63,6 +63,7 @@ class BleMidiManager {
   BluezBatteryWatcher? _bluezBattery;
 
   final Set<String> _ongoingConnections = {};
+  Future<void>? _scanRestart;
   Timer? _reconcileTimer;
   DateTime? _lastReconcile;
 
@@ -396,11 +397,20 @@ class BleMidiManager {
     onDeviceDisconnected(device);
 
     // Drop the removed device from the discovered set so it can be reported as
-    // appearing again, which is what drives app-side auto-reconnect. No scan
-    // restart as on darwin: neither BlueZ nor WinRT de-duplicates within a scan
-    // session, so a device that is still present re-enters the set on its next
-    // advertisement, while one that is really gone stays absent.
-    if (refreshDiscovered) _devices.remove(device.deviceId);
+    // appearing again, which is what drives app-side auto-reconnect. A running
+    // BlueZ scan only reports a known device again on a large RSSI change, a
+    // restarted one reports every device the stack holds.
+    if (!refreshDiscovered) return;
+    _devices.remove(device.deviceId);
+    _restartScanIfNeeded();
+  }
+
+  /// A connect in progress resumes the scan itself once it is done.
+  void _restartScanIfNeeded() {
+    if (!_scanRequested || _ongoingConnections.isNotEmpty) return;
+    _scanRestart ??= _resumeScanIfNeeded().whenComplete(() {
+      _scanRestart = null;
+    });
   }
 
   /// Drops entries that are marked connected but are not - the link dropped
