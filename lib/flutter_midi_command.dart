@@ -50,11 +50,13 @@ class MidiCommand {
     });
 
     scheduleMicrotask(() async {
-      if (_bluetoothState == BluetoothState.unknown) {
-        _bluetoothState =
-            BluetoothState.values.byName(await _platform.bluetoothState());
-        _bluetoothStateStream.add(_bluetoothState);
-      }
+      if (_bluetoothState != BluetoothState.unknown) return;
+      final state =
+          BluetoothState.values.byName(await _platform.bluetoothState());
+      // An event that arrived meanwhile is newer than this answer
+      if (_bluetoothState != BluetoothState.unknown) return;
+      _bluetoothState = state;
+      _bluetoothStateStream.add(state);
     });
   }
 
