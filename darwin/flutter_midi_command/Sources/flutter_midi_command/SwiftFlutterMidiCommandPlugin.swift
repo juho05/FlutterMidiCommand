@@ -1384,7 +1384,9 @@ class ConnectedVirtualOrNativeDevice : ConnectedDevice {
     var outputPort = MIDIPortRef()
     var inputPort = MIDIPortRef()
     var client : MIDIClientRef
-    var name : String?
+    var name : String? {
+        didSet { deviceInfo["name"] = name }
+    }
     var outEndpoint : MIDIEndpointRef?
     var inSource : MIDIEndpointRef?
     var deviceInfo:Dictionary<String, String?>
@@ -1791,7 +1793,7 @@ class ConnectedVirtualDevice : ConnectedVirtualOrNativeDevice {
         
         super.init(id:id, type: type, streamHandler: streamHandler, client: client, ports: ports)
         
-        let idParts = id.split(separator: ":")
+        let idParts = id.split(separator: ":", omittingEmptySubsequences: false)
         assert(idParts.count > 0);
         outEndpoint = idParts.count > 0 && idParts[0].count > 0 ? MIDIEndpointRef(idParts[0]) : nil;
         inSource = idParts.count > 1 && idParts[1].count > 0 ? MIDIEndpointRef(idParts[1]) : nil;
