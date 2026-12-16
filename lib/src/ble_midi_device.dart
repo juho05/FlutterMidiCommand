@@ -47,24 +47,43 @@ class BLEMidiDevice extends MidiDevice {
   BleCharacteristic? _midiCharacteristic;
   bool _hasBatteryLevel = false;
 
+  int _discoveryGeneration = 0;
+
   BLEMidiDevice(this.deviceId, this.name, this._rxStreamCtrl) : super(deviceId, name, 'BLE', false) {}
+
+  /// Stops a [discoverMidiService] still in flight at its next step, so a
+  /// connect attempt that was given up on is not completed in the background.
+  void cancelDiscovery() => _discoveryGeneration++;
+
+  void _ensureDiscoveryCurrent(int generation) {
+    if (generation != _discoveryGeneration) {
+      throw StateError('Service discovery of $deviceId was cancelled');
+    }
+  }
 
   /// Negotiates a usable MTU, looks for the BLE MIDI characteristic and
   /// subscribes to it. Returns false when the peripheral carries no BLE MIDI
   /// characteristic, ie. the link is up but unusable for MIDI.
   Future<bool> discoverMidiService({required Duration timeout}) async {
+    var generation = ++_discoveryGeneration;
     devState = DeviceState.Interrogating;
 
+    var services = await UniversalBle.discoverServices(deviceId, timeout: timeout);
+    _ensureDiscoveryCurrent(generation);
+
+    // After the discovery, as on Apple and Linux requestMtu would otherwise run
+    // a discovery of its own, which is not bounded by timeout.
+    int? mtu;
     try {
-      var mtu = await UniversalBle.requestMtu(deviceId, 247);
-      if (mtu > 3) _maxWriteSize = mtu - 3;
+      mtu = await UniversalBle.requestMtu(deviceId, 247);
     } catch (e) {
       // Some platforms/peripherals don't support MTU negotiation; the 20-byte
       // default keeps working.
       print('requestMtu failed: $e');
     }
+    _ensureDiscoveryCurrent(generation);
+    if (mtu != null && mtu > 3) _maxWriteSize = mtu - 3;
 
-    var services = await UniversalBle.discoverServices(deviceId, timeout: timeout);
     _midiService = services.where((service) => service.uuid.toUpperCase() == MIDI_SERVICE_ID).firstOrNull;
     _midiCharacteristic = _midiService?.characteristics.where((characteristic) => characteristic.uuid.toUpperCase() == MIDI_CHARACTERISTIC_ID).firstOrNull;
     if (_midiCharacteristic == null) {

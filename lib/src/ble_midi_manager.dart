@@ -63,6 +63,9 @@ class BleMidiManager {
   BluezBatteryWatcher? _bluezBattery;
 
   final Set<String> _ongoingConnections = {};
+
+  /// Completed when the link of a connect attempt drops before it is usable.
+  final Map<String, Completer<void>> _connectDrops = {};
   Future<void>? _scanRestart;
   Timer? _reconcileTimer;
   DateTime? _lastReconcile;
@@ -112,6 +115,7 @@ class BleMidiManager {
       // for a device we are not connected to is a drop we have already handled,
       // or one for a device that never got connected in the first place.
       if (change.isConnected) return;
+      _connectDrops.remove(change.deviceId)?.complete();
       var device = _devices[change.deviceId];
       if (device != null) _handleDisconnected(device);
     };
@@ -306,6 +310,7 @@ class BleMidiManager {
 
     stored.connectRequestTime = DateTime.now();
 
+    Completer<void>? dropped;
     try {
       // Scanning throttles the link setup and on some stacks makes it fail
       // outright, so pause it for the attempt and resume afterwards. Inside the
@@ -313,7 +318,21 @@ class BleMidiManager {
       // device could never be connected to again.
       if (_scanRequested) await UniversalBle.stopScan();
       await UniversalBle.connect(deviceId, timeout: bleConnectTimeout);
-      if (!await stored.discoverMidiService(timeout: bleCharacteristicGrace)) {
+      var drop = dropped = _connectDrops[deviceId] = Completer<void>();
+      // A drop reported before the completer was registered only shows in the
+      // state. Discovering on such a link would wait until the timeout, BlueZ
+      // only ends a discovery on a disconnect it sees while discovering.
+      if (await UniversalBle.getConnectionState(deviceId) != BleConnectionState.connected) {
+        _connectDrops.remove(deviceId)?.complete();
+      }
+      if (drop.isCompleted) throw _disconnectedWhileConnecting(deviceId);
+      var hasMidi = await Future.any([
+        stored.discoverMidiService(timeout: bleCharacteristicGrace),
+        drop.future.then<bool>((_) => throw _disconnectedWhileConnecting(deviceId)),
+      ]);
+      // The drop can land right after the discovery won the race.
+      if (drop.isCompleted) throw _disconnectedWhileConnecting(deviceId);
+      if (!hasMidi) {
         throw PlatformException(
           code: 'MESSAGEERROR',
           message: 'No BLE MIDI characteristic',
@@ -321,7 +340,11 @@ class BleMidiManager {
         );
       }
     } catch (e) {
-      await _abortConnect(stored);
+      _connectDrops.remove(deviceId);
+      stored.cancelDiscovery();
+      // Nothing to unsubscribe from once the link is gone, and the unsubscribe
+      // would wait behind a discovery still running in the per-device queue.
+      await _abortConnect(stored, unsubscribe: !(dropped?.isCompleted ?? false));
       _ongoingConnections.remove(deviceId);
       onSetupEvent('connectionFailed');
       await _resumeScanIfNeeded();
@@ -333,6 +356,7 @@ class BleMidiManager {
       );
     }
 
+    _connectDrops.remove(deviceId);
     _ongoingConnections.remove(deviceId);
     stored.connected = true;
     onSetupEvent('deviceConnected');
@@ -340,6 +364,12 @@ class BleMidiManager {
     _startBatteryUpdates(stored);
     await _resumeScanIfNeeded();
   }
+
+  static PlatformException _disconnectedWhileConnecting(String deviceId) => PlatformException(
+        code: 'MESSAGEERROR',
+        message: 'Device disconnected while connecting',
+        details: deviceId,
+      );
 
   Future<void> _startBatteryUpdates(BLEMidiDevice device) async {
     var changed = await device.startBatteryUpdates();
@@ -361,8 +391,8 @@ class BleMidiManager {
 
   /// Tears down a failed attempt. The device was never marked connected, so
   /// this emits connectionFailed (from [connect]) rather than a disconnect.
-  Future<void> _abortConnect(BLEMidiDevice device) async {
-    await device.unsubscribe();
+  Future<void> _abortConnect(BLEMidiDevice device, {bool unsubscribe = true}) async {
+    if (unsubscribe) await device.unsubscribe();
     try {
       await UniversalBle.disconnect(device.deviceId);
     } catch (e) {
