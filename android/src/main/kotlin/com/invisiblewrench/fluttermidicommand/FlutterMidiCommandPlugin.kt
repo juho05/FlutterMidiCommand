@@ -70,6 +70,8 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
   private val connectTimeoutMs = 15000L
   private val reconcileIntervalMs = 5000L
   private val reconcileDebounceMs = 1000L
+  /// How long scan results for a device are ignored after a connect to it failed.
+  private val failedConnectCooldownMs = 5000L
 
   private val midiServiceUuid = ParcelUuid.fromString("03B80E5A-EDE8-4B33-A751-6CE34EC4C700")
 
@@ -79,6 +81,8 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
   private var scanRequested = false
   private var connectTimeouts = mutableMapOf<String, Runnable>()
   private var lastReconcile = 0L
+  /// When the last connect to each device failed, see [failedConnectCooldownMs].
+  private val failedConnects = mutableMapOf<String, Long>()
   private var reconcileTimerRunning = false
   private var broadcastReceiverRegistered = false
   private var deviceCallbackRegistered = false
@@ -341,7 +345,7 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
     ongoingConnectionTypes.remove(deviceId)
     // No connectionFailed: close() below emits deviceDisconnected, which is what
     // darwin sends when a removal tears down an attempt that was under way.
-    ongoingConnections.remove(deviceId)?.also {
+    val pending = ongoingConnections.remove(deviceId)?.also {
       it.error("ERROR", error ?: "Device disconnected", deviceId)
     }
 
@@ -349,7 +353,10 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
     // close() tears down the (possibly stale) resources and emits both the
     // deviceDisconnected setup event and the disconnect stream event.
     device.close()
-    if (wasBluetooth) refreshDiscoveredAfterBLEDisconnect(deviceId)
+    if (wasBluetooth) {
+      if (pending != null) failedConnects[deviceId] = SystemClock.uptimeMillis()
+      refreshDiscoveredAfterBLEDisconnect(deviceId)
+    }
     return true
   }
 
@@ -699,7 +706,7 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
       if (!scanRequested || bluetoothState != "poweredOn") return@withSystemSnapshot
       val midiAddresses = snapshot.midiInfos.mapNotNull { Device.bluetoothDeviceForInfo(it)?.address }.toSet()
       snapshot.connectedGatt
-        .filter { midiAddresses.contains(it.address) }
+        .filter { midiAddresses.contains(it.address) && !inFailedConnectCooldown(it.address) }
         .forEach {
           if (discoveredDevices.add(it)) {
             Log.d("FlutterMIDICommand", "seed system held device ${it.address}")
@@ -809,6 +816,7 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
 
   /// Resolves a pending connect successfully, exactly once.
   private fun completeConnectSuccess(deviceId: String) {
+    failedConnects.remove(deviceId)
     cancelConnectTimeout(deviceId)
     ongoingConnectionTypes.remove(deviceId)
     ongoingConnections.remove(deviceId)?.also {
@@ -833,7 +841,20 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
       } else {
         setupStreamHandler.send("connectionFailed")
       }
+      // Listed again only on an advertisement after the cooldown, so a device
+      // that cannot be opened is not retried over and over.
+      if (type == "BLE" || type == "bonded") {
+        failedConnects[deviceId] = SystemClock.uptimeMillis()
+        refreshDiscoveredAfterBLEDisconnect(deviceId)
+      }
     }
+  }
+
+  private fun inFailedConnectCooldown(deviceId: String): Boolean {
+    val failedAt = failedConnects[deviceId] ?: return false
+    if (SystemClock.uptimeMillis() - failedAt < failedConnectCooldownMs) return true
+    failedConnects.remove(deviceId)
+    return false
   }
 
   private fun resumeScanIfNeeded() {
@@ -846,7 +867,7 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
       super.onScanResult(callbackType, result)
       Log.d("FlutterMIDICommand", "onScanResult: ${result?.device?.address}")
       result?.also {
-        if (discoveredDevices.add(it.device)) {
+        if (!inFailedConnectCooldown(it.device.address) && discoveredDevices.add(it.device)) {
           setupStreamHandler.send("deviceAppeared")
         }
       }

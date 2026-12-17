@@ -15,6 +15,9 @@ const bleConnectGrace = Duration(seconds: 1);
 const reconcileInterval = Duration(seconds: 5);
 const reconcileDebounce = Duration(seconds: 1);
 
+/// How long scan results for a device are ignored after a connect to it failed.
+const bleFailedConnectCooldown = Duration(seconds: 5);
+
 /// Drives the BLE half of the two pure-Dart backends (Linux and Windows). Both
 /// talk to the same `universal_ble` stack, so discovery, connect and disconnect
 /// behave identically on either and live here rather than in each backend.
@@ -30,7 +33,11 @@ class BleMidiManager {
     required this.onDeviceDisconnected,
     required this.onBatteryLevel,
     required this.onBluetoothState,
-  }) : _rxStreamController = rxStreamController;
+    bool? watchBluez,
+    Duration failedConnectCooldown = bleFailedConnectCooldown,
+  })  : _rxStreamController = rxStreamController,
+        _watchBluez = watchBluez ?? Platform.isLinux,
+        _failedConnectCooldown = failedConnectCooldown;
 
   final StreamController<MidiPacket> _rxStreamController;
 
@@ -40,6 +47,15 @@ class BleMidiManager {
   final void Function(MidiDevice device) onDeviceDisconnected;
   final void Function(MidiDevice device) onBatteryLevel;
   final void Function(String state) onBluetoothState;
+
+  /// Off in tests, which have no system bus to watch.
+  final bool _watchBluez;
+
+  final Duration _failedConnectCooldown;
+
+  /// Devices whose last connect failed, see [bleFailedConnectCooldown]. Each
+  /// timer ends the cooldown of its device.
+  final Map<String, Timer> _failedConnects = {};
 
   final Map<String, BLEMidiDevice> _devices = {};
 
@@ -75,7 +91,7 @@ class BleMidiManager {
   Future<void> start() => _starting ??= _start();
 
   Future<void> _start() async {
-    if (Platform.isLinux) {
+    if (_watchBluez) {
       var bluez = _bluezBattery ??= BluezBatteryWatcher(
         _handleSystemBatteryLevel,
       );
@@ -96,7 +112,9 @@ class BleMidiManager {
 
     UniversalBle.onScanResult = (result) {
       var name = result.name;
-      if (name != null && !_devices.containsKey(result.deviceId)) {
+      if (name != null &&
+          !_devices.containsKey(result.deviceId) &&
+          !_inFailedConnectCooldown(result.deviceId)) {
         _devices[result.deviceId] = BLEMidiDevice(
           result.deviceId,
           name,
@@ -216,7 +234,10 @@ class BleMidiManager {
         // The scan may have been stopped while the read was in flight; adding
         // then would resurrect entries stopScanning just pruned.
         if (!_scanRequested) return;
-        if (_devices.containsKey(device.deviceId)) continue;
+        if (_devices.containsKey(device.deviceId) ||
+            _inFailedConnectCooldown(device.deviceId)) {
+          continue;
+        }
         _devices[device.deviceId] = BLEMidiDevice(
           device.deviceId,
           device.name ?? device.deviceId,
@@ -241,8 +262,11 @@ class BleMidiManager {
     // Prune discovered-but-not-connected devices so a later devices call no
     // longer lists BLE peripherals that went out of range while scanning (BLE
     // provides no "scan result removed" event, so this is the point at which we
-    // know the discovered set is stale). Connected devices survive.
-    _devices.removeWhere((_, device) => !device.connected);
+    // know the discovered set is stale). Connected and connecting devices
+    // survive.
+    _devices.removeWhere(
+      (id, device) => !device.connected && !_ongoingConnections.contains(id),
+    );
   }
 
   /// Rebuilds the scan state the adapter going off tore down. Same sequence as
@@ -346,6 +370,13 @@ class BleMidiManager {
       // would wait behind a discovery still running in the per-device queue.
       await _abortConnect(stored, unsubscribe: !(dropped?.isCompleted ?? false));
       _ongoingConnections.remove(deviceId);
+      // Listed again only on a scan result after the cooldown, so an
+      // unreachable device is not retried over and over, each attempt pausing
+      // the scan. The cooldown also covers the cached devices a restarted BlueZ
+      // scan reports right away. The entry may have been replaced while the
+      // attempt ran, the newer one stays.
+      if (identical(_devices[deviceId], stored)) _devices.remove(deviceId);
+      _startFailedConnectCooldown(deviceId);
       onSetupEvent('connectionFailed');
       await _resumeScanIfNeeded();
       if (e is PlatformException) rethrow;
@@ -358,11 +389,26 @@ class BleMidiManager {
 
     _connectDrops.remove(deviceId);
     _ongoingConnections.remove(deviceId);
+    _failedConnects.remove(deviceId)?.cancel();
     stored.connected = true;
     onSetupEvent('deviceConnected');
     // Not awaited, the battery level is optional and must not delay the connect.
     _startBatteryUpdates(stored);
     await _resumeScanIfNeeded();
+  }
+
+  bool _inFailedConnectCooldown(String deviceId) =>
+      _failedConnects.containsKey(deviceId);
+
+  /// A running BlueZ scan reports a known device again only on a large RSSI
+  /// change, so the report swallowed during the cooldown may not repeat. The
+  /// restart reports it again if it is still there.
+  void _startFailedConnectCooldown(String deviceId) {
+    _failedConnects[deviceId]?.cancel();
+    _failedConnects[deviceId] = Timer(_failedConnectCooldown, () {
+      _failedConnects.remove(deviceId);
+      _restartScanIfNeeded();
+    });
   }
 
   static PlatformException _disconnectedWhileConnecting(String deviceId) => PlatformException(
@@ -497,6 +543,10 @@ class BleMidiManager {
   /// Disconnects everything and stops scanning, leaving the manager reusable.
   Future<void> teardown() async {
     stopScanning();
+    for (var timer in _failedConnects.values) {
+      timer.cancel();
+    }
+    _failedConnects.clear();
     for (var device
         in _devices.values.where((device) => device.connected).toList()) {
       await disconnect(device);
