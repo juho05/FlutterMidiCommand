@@ -173,6 +173,17 @@ class BLEMidiDevice extends MidiDevice {
     UniversalBleErrorCode.insufficientKeySize,
   };
 
+  // Windows may report a CCCD write the peripheral refused for lack of
+  // encryption as AccessDenied. That status also covers services Windows will
+  // not open at all. Pairing does not help there, but it is attempted only
+  // once since the device is then bonded. universal_ble 3.5.1 maps the status
+  // to the generic failed code and keeps its name only as the message.
+  static bool _isSecurityRefusal(UniversalBleException e) =>
+      _securityRefusals.contains(e.code) ||
+      (defaultTargetPlatform == TargetPlatform.windows &&
+          e.code == UniversalBleErrorCode.failed &&
+          e.message == 'AccessDenied');
+
   // Not awaited by the caller: pairing may block on an agent interaction that
   // never comes, which must not hold up the connect result.
   _pairAfterRefusal() async {
@@ -295,7 +306,7 @@ class BLEMidiDevice extends MidiDevice {
       await UniversalBle.subscribeNotifications(deviceId, _midiService!.uuid, _midiCharacteristic!.uuid);
     } catch (e) {
       print('subscribeNotifications failed: $e');
-      if (e is UniversalBleException && _securityRefusals.contains(e.code)) {
+      if (e is UniversalBleException && _isSecurityRefusal(e)) {
         unawaited(_pairAfterRefusal());
       }
     }
