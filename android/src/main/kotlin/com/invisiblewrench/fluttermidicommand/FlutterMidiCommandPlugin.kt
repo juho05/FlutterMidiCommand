@@ -354,8 +354,8 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
     // deviceDisconnected setup event and the disconnect stream event.
     device.close()
     if (wasBluetooth) {
-      if (pending != null) failedConnects[deviceId] = SystemClock.uptimeMillis()
-      refreshDiscoveredAfterBLEDisconnect(deviceId)
+      if (pending != null) startFailedConnectCooldown(deviceId)
+      else refreshDiscoveredAfterBLEDisconnect(deviceId)
     }
     return true
   }
@@ -841,13 +841,22 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
       } else {
         setupStreamHandler.send("connectionFailed")
       }
-      // Listed again only on an advertisement after the cooldown, so a device
-      // that cannot be opened is not retried over and over.
-      if (type == "BLE" || type == "bonded") {
-        failedConnects[deviceId] = SystemClock.uptimeMillis()
-        refreshDiscoveredAfterBLEDisconnect(deviceId)
-      }
+      if (type == "BLE" || type == "bonded") startFailedConnectCooldown(deviceId)
     }
+  }
+
+  /// Listed again only once the cooldown is over, so a device that cannot be
+  /// opened is not retried over and over.
+  private fun startFailedConnectCooldown(deviceId: String) {
+    failedConnects[deviceId] = SystemClock.uptimeMillis()
+    refreshDiscoveredAfterBLEDisconnect(deviceId)
+    handler.postDelayed(failedConnectReseed, failedConnectCooldownMs)
+  }
+
+  /// A device the system holds usually does not advertise, so no scan result
+  /// would bring it back after the cooldown.
+  private val failedConnectReseed = Runnable {
+    if (scanRequested) seedSystemHeldDevices()
   }
 
   private fun inFailedConnectCooldown(deviceId: String): Boolean {
@@ -911,6 +920,7 @@ class FlutterMidiCommandPlugin : FlutterPlugin, ActivityAware, MethodCallHandler
     // Any connect still in flight has no device entry yet, so fail it explicitly.
     ongoingConnections.keys.toList().forEach { failConnect(it, "Device disconnected", emitDisconnect = true) }
     discoveredDevices.clear()
+    handler.removeCallbacks(failedConnectReseed)
   }
 
   fun disconnectDevice(deviceId: String) {

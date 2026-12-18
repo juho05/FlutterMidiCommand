@@ -231,9 +231,12 @@ class BleMidiManager {
         withServices: [MIDI_SERVICE_ID],
       );
       for (var device in systemDevices) {
-        // The scan may have been stopped while the read was in flight; adding
-        // then would resurrect entries stopScanning just pruned.
-        if (!_scanRequested) return;
+        // The scan may have been stopped, or the adapter gone off, while the
+        // read was in flight. Adding then would resurrect entries stopScanning
+        // or the power off reaping just pruned.
+        if (!_scanRequested || _state != AvailabilityState.poweredOn.name) {
+          return;
+        }
         if (_devices.containsKey(device.deviceId) ||
             _inFailedConnectCooldown(device.deviceId)) {
           continue;
@@ -370,11 +373,11 @@ class BleMidiManager {
       // would wait behind a discovery still running in the per-device queue.
       await _abortConnect(stored, unsubscribe: !(dropped?.isCompleted ?? false));
       _ongoingConnections.remove(deviceId);
-      // Listed again only on a scan result after the cooldown, so an
-      // unreachable device is not retried over and over, each attempt pausing
-      // the scan. The cooldown also covers the cached devices a restarted BlueZ
-      // scan reports right away. The entry may have been replaced while the
-      // attempt ran, the newer one stays.
+      // Listed again only once the cooldown is over, so an unreachable device
+      // is not retried over and over, each attempt pausing the scan. The
+      // cooldown also covers the cached devices a restarted BlueZ scan reports
+      // right away. The entry may have been replaced while the attempt ran, the
+      // newer one stays.
       if (identical(_devices[deviceId], stored)) _devices.remove(deviceId);
       _startFailedConnectCooldown(deviceId);
       onSetupEvent('connectionFailed');
@@ -402,11 +405,15 @@ class BleMidiManager {
 
   /// A running BlueZ scan reports a known device again only on a large RSSI
   /// change, so the report swallowed during the cooldown may not repeat. The
-  /// restart reports it again if it is still there.
+  /// restart reports it again if it is still there. A device the system holds
+  /// usually does not advertise at all, so the seed brings that one back.
   void _startFailedConnectCooldown(String deviceId) {
     _failedConnects[deviceId]?.cancel();
     _failedConnects[deviceId] = Timer(_failedConnectCooldown, () {
       _failedConnects.remove(deviceId);
+      if (_scanRequested && _state == AvailabilityState.poweredOn.name) {
+        unawaited(_seedSystemDevices());
+      }
       _restartScanIfNeeded();
     });
   }

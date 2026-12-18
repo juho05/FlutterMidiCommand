@@ -15,6 +15,7 @@ class _FakeBle extends UniversalBlePlatform {
   bool failConnect = false;
   final Set<String> connected = {};
   int scanStarts = 0;
+  List<BleDevice> systemDevices = [];
 
   /// Mimics BlueZ, which reports the devices it holds when a scan starts.
   bool replayOnScanStart = false;
@@ -37,7 +38,7 @@ class _FakeBle extends UniversalBlePlatform {
 
   @override
   Future<List<BleDevice>> getSystemDevices(List<String>? withServices) async =>
-      [];
+      systemDevices;
 
   @override
   Future<void> connect(
@@ -161,6 +162,24 @@ void main() {
     await Future<void>.delayed(_cooldown);
     await pumpEventQueue();
     expect(ble.scanStarts, scanStarts + 2);
+    expect(manager.devices[_id]?.connected, isFalse);
+  });
+
+  test('a system held device is seeded again after the cooldown', () async {
+    ble.systemDevices = [BleDevice(deviceId: _id, name: 'Pedal')];
+    await manager.startScanning();
+    expect(manager.devices, contains(_id));
+
+    ble.failConnect = true;
+    await expectLater(
+      manager.connect(manager.devices[_id]!),
+      throwsA(isA<PlatformException>()),
+    );
+    await pumpEventQueue();
+    expect(manager.devices, isNot(contains(_id)));
+
+    await Future<void>.delayed(_cooldown);
+    await pumpEventQueue();
     expect(manager.devices[_id]?.connected, isFalse);
   });
 
