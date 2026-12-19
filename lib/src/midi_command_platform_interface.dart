@@ -70,7 +70,15 @@ abstract class MidiCommandPlatform extends PlatformInterface {
   }
 
   /// Connects to the device.
-  Future<void> connectToDevice(MidiDevice device, {List<MidiPort>? ports}) {
+  ///
+  /// With [retryPairing] a BLE pairing that failed earlier in this app run is
+  /// attempted again. Only the Linux and Windows backends pair themselves, on
+  /// Android, iOS and macOS the OS handles pairing and the flag is ignored.
+  Future<void> connectToDevice(
+    MidiDevice device, {
+    List<MidiPort>? ports,
+    bool retryPairing = false,
+  }) {
     throw UnimplementedError('connectToDevice() has not been implemented.');
   }
 

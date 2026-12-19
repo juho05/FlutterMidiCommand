@@ -97,7 +97,11 @@ class MethodChannelMidiCommand extends MidiCommandPlatform {
 
   /// Connects to the device.
   @override
-  Future<void> connectToDevice(MidiDevice device, {List<MidiPort>? ports}) {
+  Future<void> connectToDevice(
+    MidiDevice device, {
+    List<MidiPort>? ports,
+    bool retryPairing = false,
+  }) {
     // Serialize ports to encodable maps; the raw MidiPort objects can't be sent
     // through the StandardMessageCodec and would throw for a non-null list.
     return _methodChannel.invokeMethod('connectToDevice', {

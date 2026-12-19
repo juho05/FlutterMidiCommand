@@ -302,11 +302,12 @@ class FlutterMidiCommandLinux extends MidiCommandPlatform {
   Future<void> connectToDevice(
     MidiDevice device, {
     List<MidiPort>? ports,
+    bool retryPairing = false,
   }) async {
     print('connect to $device');
 
     if (device is BLEMidiDevice) {
-      return _bleManager.connect(device);
+      return _bleManager.connect(device, retryPairing: retryPairing);
     }
 
     var linuxDevice = device as LinuxMidiDevice;

@@ -297,7 +297,10 @@ class BleMidiManager {
   /// Connects to [device]. The returned future resolves only once the device is
   /// genuinely usable, ie. its MIDI characteristic has been discovered and
   /// subscribed to, and throws a [PlatformException] otherwise.
-  Future<void> connect(BLEMidiDevice device) async {
+  ///
+  /// With [retryPairing] a pairing that failed earlier in this app run is
+  /// attempted again if the device refuses the subscription.
+  Future<void> connect(BLEMidiDevice device, {bool retryPairing = false}) async {
     var deviceId = device.deviceId;
     await start();
     if (!_stackReady) {
@@ -336,6 +339,7 @@ class BleMidiManager {
     }
 
     stored.connectRequestTime = DateTime.now();
+    if (retryPairing) BLEMidiDevice.allowPairingAgain(deviceId);
 
     Completer<void>? dropped;
     try {

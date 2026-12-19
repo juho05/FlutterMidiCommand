@@ -34,7 +34,7 @@ Import flutter_midi_command
 - Observe the bluetooth system state by calling `MidiCommand().onBluetoothStateChanged()`
 - Get the current bluetooth system state by calling `MidiCommand().bluetoothState()`
 - Start scanning for BLE MIDI devices by calling `MidiCommand().startScanningForBluetoothDevices()`
-- Connect to a specific `MidiDevice` by calling `MidiCommand.connectToDevice(selectedDevice)`
+- Connect to a specific `MidiDevice` by calling `MidiCommand.connectToDevice(selectedDevice)`. On Linux and Windows a BLE device that requires pairing triggers the system pairing prompt. If that pairing fails, it is not attempted again until the app restarts, so automatic reconnects don't prompt repeatedly. Pass `retryPairing: true` when the user starts the connect themselves to allow another attempt.
 - Stop scanning for BLE MIDI devices by calling `MidiCommand().stopScanningForBluetoothDevices()`
 - Disconnect from the current device by calling `MidiCommand.disconnectDevice()`
 - Listen for updates in the MIDI setup by subscribing to `MidiCommand().onMidiSetupChanged`

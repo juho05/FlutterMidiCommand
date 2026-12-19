@@ -176,7 +176,7 @@ class BLEMidiDevice extends MidiDevice {
   // Windows may report a CCCD write the peripheral refused for lack of
   // encryption as AccessDenied. That status also covers services Windows will
   // not open at all. Pairing does not help there, but it is attempted only
-  // once since the device is then bonded. universal_ble 3.5.1 maps the status
+  // once, see _pairingAttempts. universal_ble 3.5.1 maps the status
   // to the generic failed code and keeps its name only as the message.
   static bool _isSecurityRefusal(UniversalBleException e) =>
       _securityRefusals.contains(e.code) ||
@@ -184,13 +184,34 @@ class BLEMidiDevice extends MidiDevice {
           e.code == UniversalBleErrorCode.failed &&
           e.message == 'AccessDenied');
 
+  // Not retried until the app restarts. A failed pairing may drop the link,
+  // and every reconnect would then prompt again. Any failure counts, as such a
+  // drop can surface as a disconnect instead of a pairing error. Marked before
+  // the attempt, so a reconnect while the prompt is open does not prompt again.
+  static final _pairingAttempts = <String>{};
+
+  /// Lets the next refused subscription of [deviceId] start a pairing again.
+  static void allowPairingAgain(String deviceId) => _pairingAttempts.remove(deviceId);
+
   // Not awaited by the caller: pairing may block on an agent interaction that
   // never comes, which must not hold up the connect result.
   _pairAfterRefusal() async {
+    if (_pairingAttempts.contains(deviceId)) return;
     try {
       var isPaired = await UniversalBle.isPaired(deviceId) ?? false;
       if (isPaired) return;
+    } catch (e) {
+      print('isPaired failed: $e');
+      return;
+    }
+    if (!_pairingAttempts.add(deviceId)) return;
+    try {
       await UniversalBle.pair(deviceId);
+    } on TimeoutException catch (e) {
+      // The user may just not have answered the prompt in time.
+      print('pair timed out: $e');
+      _pairingAttempts.remove(deviceId);
+      return;
     } catch (e) {
       print('pair failed: $e');
       return;

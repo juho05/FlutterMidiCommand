@@ -132,8 +132,14 @@ class MidiCommand {
   }
 
   /// Connects to the device
-  Future<void> connectToDevice(MidiDevice device) async {
-    return _platform.connectToDevice(device);
+  ///
+  /// On Linux and Windows a BLE device that refuses the connection for lack of
+  /// encryption is paired, and a failed pairing is not attempted again until
+  /// the app restarts, so automatic reconnects do not prompt over and over.
+  /// Pass [retryPairing] when the user started the connect to try once more.
+  /// Android, iOS and macOS leave pairing to the OS and ignore the flag.
+  Future<void> connectToDevice(MidiDevice device, {bool retryPairing = false}) async {
+    return _platform.connectToDevice(device, retryPairing: retryPairing);
   }
 
   /// Disconnects from the device

@@ -229,11 +229,12 @@ class FlutterMidiCommandWindows extends MidiCommandPlatform {
   Future<void> connectToDevice(
     MidiDevice device, {
     List<MidiPort>? ports,
+    bool retryPairing = false,
   }) async {
     _ensureDeviceManager();
 
     if (device is BLEMidiDevice) {
-      return _bleManager.connect(device);
+      return _bleManager.connect(device, retryPairing: retryPairing);
     }
 
     var windowsDevice = device as WindowsMidiDevice;
